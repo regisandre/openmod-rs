@@ -1,6 +1,6 @@
 //! Loads the enabled models once and runs only those a workflow needs.
 
-use crate::catalog::{Catalog, Label};
+use crate::catalog::Catalog;
 use crate::config::{
     ConceptSpec, Config, ModelSpec, QR_CODE, Reader, SecondOpinion, read_category,
 };
@@ -391,11 +391,6 @@ impl Engine {
         out
     }
 
-    /// The title and message of a category, with the configured overrides.
-    pub fn label(&self, id: &str) -> Label {
-        self.catalog.label(id)
-    }
-
     pub fn available(&self, image: bool) -> &BTreeSet<String> {
         if image {
             &self.image_available
@@ -468,6 +463,22 @@ impl Engine {
         }
     }
 
+    /// The part of a check the two kinds of content share: plan the
+    /// workflow, score what it wants with `score`, and make the report.
+    fn run_check(
+        &self,
+        name: &str,
+        workflow: &CompiledWorkflow,
+        image: bool,
+        score: impl FnOnce(&dyn Fn(&str) -> bool) -> Result<Vec<Score>, CheckError>,
+    ) -> Result<Report, CheckError> {
+        let start = Instant::now();
+        let (wf, unchecked) = self.plan(name, workflow, image)?;
+        let wanted = |c: &str| wf.rules.contains_key(c);
+        let scores = score(&wanted)?;
+        Ok(self.report(name, wf, scores, unchecked, start))
+    }
+
     fn report(
         &self,
         name: &str,
@@ -508,26 +519,29 @@ impl Engine {
         name: &str,
         workflow: &CompiledWorkflow,
     ) -> Result<Report, CheckError> {
-        let start = Instant::now();
-        let (wf, unchecked) = self.plan(name, workflow, true)?;
-        let img = decode(bytes, self.config.server.max_image_pixels)?;
-        let wanted = |c: &str| wf.rules.contains_key(c);
-        let mut scores = Vec::new();
-        for slot in &self.slots {
-            match &slot.model {
-                Model::Image(model) => match model.as_ref() {
-                    ImageModel::Classifier(c) if slot.categories.iter().any(|id| wanted(id)) => {
-                        scores.extend(c.run(&img)?)
+        self.run_check(name, workflow, true, |wanted| {
+            let img = decode(bytes, self.config.server.max_image_pixels)?;
+            let mut scores = Vec::new();
+            for slot in &self.slots {
+                match &slot.model {
+                    Model::Image(model) => match model.as_ref() {
+                        ImageModel::Classifier(c)
+                            if slot.categories.iter().any(|id| wanted(id)) =>
+                        {
+                            scores.extend(c.run(&img)?)
+                        }
+                        ImageModel::ZeroShot(z) => scores
+                            .extend(self.zero_shot_scores(slot, z, name, workflow, &img, wanted)?),
+                        ImageModel::Classifier(_) => {}
+                    },
+                    Model::Qr | Model::Ocr(_) => {
+                        scores.extend(self.read_image(slot, &img, wanted)?)
                     }
-                    ImageModel::ZeroShot(z) => scores
-                        .extend(self.zero_shot_scores(slot, z, name, workflow, &img, &wanted)?),
-                    ImageModel::Classifier(_) => {}
-                },
-                Model::Qr | Model::Ocr(_) => scores.extend(self.read_image(slot, &img, &wanted)?),
-                _ => {}
+                    _ => {}
+                }
             }
-        }
-        Ok(self.report(name, wf, scores, unchecked, start))
+            Ok(scores)
+        })
     }
 
     /// The ready zero-shot model called `name`.
@@ -739,15 +753,13 @@ impl Engine {
         name: &str,
         workflow: &CompiledWorkflow,
     ) -> Result<Report, CheckError> {
-        let start = Instant::now();
-        let (wf, unchecked) = self.plan(name, workflow, false)?;
-        let max = self.config.server.max_text_chars;
-        if text.chars().count() > max {
-            return Err(CheckError::TextTooLong(max));
-        }
-        let wanted = |c: &str| wf.rules.contains_key(c);
-        let scores = self.text_scores(text, &wanted)?;
-        Ok(self.report(name, wf, scores, unchecked, start))
+        self.run_check(name, workflow, false, |wanted| {
+            let max = self.config.server.max_text_chars;
+            if text.chars().count() > max {
+                return Err(CheckError::TextTooLong(max));
+            }
+            self.text_scores(text, wanted)
+        })
     }
 
     /// Validates a workflow that does not come from the configuration file,

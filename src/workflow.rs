@@ -373,16 +373,6 @@ impl AsRef<[f32]> for Embedded {
     }
 }
 
-impl Embedded {
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    pub fn embedding(&self) -> &[f32] {
-        &self.embedding
-    }
-}
-
 impl CompiledConcept {
     /// A concept whose every embedding has `dimension` values, all finite,
     /// with at least one prompt: anything else would score wrongly, or never
@@ -442,11 +432,6 @@ impl CompiledConcept {
         &self.model
     }
 
-    /// How many values each embedding holds.
-    pub fn dimension(&self) -> usize {
-        self.dimension
-    }
-
     /// The logit shift that moves the decision boundary to a score of 0.5.
     pub fn shift(&self) -> f32 {
         self.shift
@@ -473,14 +458,8 @@ pub enum Unavailable {
 }
 
 impl Workflow {
-    /// The rules that cannot be scored with the `available` categories, or
-    /// the reason the workflow cannot answer at all.
-    pub fn plan(&self, available: &BTreeSet<String>) -> Result<Vec<String>, Unavailable> {
-        self.plan_with(&|category| available.contains(category))
-    }
-
-    /// Like [`plan`](Workflow::plan), with a test in place of the set: for
-    /// the categories that depend on more than a set can say.
+    /// The rules that cannot be scored in the categories `available` says
+    /// exist, or the reason the workflow cannot answer at all.
     pub fn plan_with(&self, available: &dyn Fn(&str) -> bool) -> Result<Vec<String>, Unavailable> {
         if self.rules.is_empty() {
             return Err(Unavailable::NoRules);

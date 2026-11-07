@@ -393,6 +393,6 @@ fn a_workflow_answers_only_when_at_least_one_of_its_rules_can_be_checked() {
     ];
     for (case, wf, expected) in cases {
         let expected = expected.map(|v| v.into_iter().map(String::from).collect::<Vec<_>>());
-        assert_eq!(wf.plan(&available), expected, "{case}");
+        assert_eq!(wf.plan_with(&|c| available.contains(c)), expected, "{case}");
     }
 }

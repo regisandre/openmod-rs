@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use axum::body::Bytes;
 use axum::extract::multipart::{MultipartError, MultipartRejection};
 use axum::extract::rejection::{BytesRejection, JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Multipart, Query, State as Extract};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query, Request, State as Extract};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -269,6 +269,45 @@ where
     Ok(result?)
 }
 
+/// Runs `check` against the workflow a request names, or `default` when it names none.
+async fn check_in<F>(
+    app: &App,
+    workflow: Option<String>,
+    check: F,
+) -> Result<Json<Report>, ApiError>
+where
+    F: FnOnce(&Engine, &str) -> Result<Report, CheckError> + Send + 'static,
+{
+    let workflow = workflow.unwrap_or_else(|| "default".into());
+    Ok(Json(run_check(app, move |e| check(e, &workflow)).await?))
+}
+
+/// Checks an image against `workflow`, or against `default` when none is named.
+pub async fn check_image_in(
+    app: &App,
+    image: Bytes,
+    workflow: Option<String>,
+) -> Result<Json<Report>, ApiError> {
+    check_in(app, workflow, move |e, w| e.check_image(&image, w)).await
+}
+
+/// Checks a text against `workflow`, or against `default` when none is named.
+pub async fn check_text_in(
+    app: &App,
+    text: String,
+    workflow: Option<String>,
+) -> Result<Json<Report>, ApiError> {
+    check_in(app, workflow, move |e, w| e.check_text(&text, w)).await
+}
+
+/// The raw image body of a request, refused when empty.
+pub fn image_body(body: Bytes) -> Result<Bytes, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("empty body: send the image bytes"));
+    }
+    Ok(body)
+}
+
 #[derive(Deserialize)]
 pub struct WorkflowQuery {
     pub workflow: Option<String>,
@@ -331,13 +370,7 @@ async fn check_image(
     app.require_key(header_key(&headers).as_deref())?;
     let Query(q) = query.map_err(|r| app.refused(r.status(), r.body_text()))?;
     let body = body.map_err(|r| app.refused(r.status(), r.body_text()))?;
-    if body.is_empty() {
-        return Err(ApiError::bad_request("empty body: send the image bytes"));
-    }
-    let workflow = q.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_image(&body, &workflow)).await?,
-    ))
+    check_image_in(&app, image_body(body)?, q.workflow).await
 }
 
 #[derive(Deserialize)]
@@ -354,50 +387,49 @@ async fn check_text(
 ) -> Result<Json<Report>, ApiError> {
     app.require_key(header_key(&headers).as_deref())?;
     let Json(body) = body.map_err(|r| app.refused(r.status(), r.body_text()))?;
-    let workflow = body.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_text(&body.text, &workflow)).await?,
-    ))
+    check_text_in(&app, body.text, body.workflow).await
+}
+
+/// The form of a SightEngine-compatible call, once its key is accepted. The key
+/// travels in the form: a form that does not parse is refused first.
+struct CompatForm(Form);
+
+impl FromRequest<Shared> for CompatForm {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, app: &Shared) -> Result<Self, ApiError> {
+        let headers = req.headers().clone();
+        let multipart = Multipart::from_request(req, app).await;
+        let multipart =
+            multipart.map_err(|r: MultipartRejection| app.refused(r.status(), r.body_text()))?;
+        let form = read_form(app, multipart).await?;
+        let key = form.api_secret.clone().or_else(|| header_key(&headers));
+        app.require_key(key.as_deref())?;
+        Ok(CompatForm(form))
+    }
 }
 
 /// SightEngine-compatible `POST /1.0/check-workflow.json` (multipart with
 /// `media`, `workflow`, `api_user`, `api_secret`).
 async fn compat_image(
     Extract(app): Extract<Shared>,
-    headers: HeaderMap,
-    multipart: Result<Multipart, MultipartRejection>,
+    CompatForm(form): CompatForm,
 ) -> Result<Json<Report>, ApiError> {
-    // The key travels in the form: a form that does not parse is refused first.
-    let multipart = multipart.map_err(|r| app.refused(r.status(), r.body_text()))?;
-    let form = read_form(&app, multipart).await?;
-    let key = form.api_secret.clone().or_else(|| header_key(&headers));
-    app.require_key(key.as_deref())?;
     let media = form
         .media
         .ok_or_else(|| ApiError::bad_request("missing `media` field"))?;
-    let workflow = form.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_image(&media, &workflow)).await?,
-    ))
+    check_image_in(&app, media, form.workflow).await
 }
 
 /// SightEngine-compatible `POST /1.0/text/check-workflow.json`.
 async fn compat_text(
     Extract(app): Extract<Shared>,
-    headers: HeaderMap,
-    multipart: Result<Multipart, MultipartRejection>,
+    CompatForm(form): CompatForm,
 ) -> Result<Json<Report>, ApiError> {
-    let multipart = multipart.map_err(|r| app.refused(r.status(), r.body_text()))?;
-    let form = read_form(&app, multipart).await?;
-    let key = form.api_secret.clone().or_else(|| header_key(&headers));
-    app.require_key(key.as_deref())?;
     let text = form
         .text
         .ok_or_else(|| ApiError::bad_request("missing `text` field"))?;
-    let workflow = form.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_text(&text, &workflow)).await?,
-    ))
+    check_text_in(&app, text, form.workflow).await
 }
 
 /// Downloads again the lists older than `hours` that changed upstream, then

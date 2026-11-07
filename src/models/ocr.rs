@@ -14,12 +14,10 @@
 //!   dropped, is the text, and the mean probability of its characters is
 //!   its confidence.
 
-use crate::models::onnx::{Runtime, lock, open_session};
+use crate::models::onnx::{Runtime, Session, Tensor, lock, open_session};
 use anyhow::{Result, anyhow, bail};
 use image::imageops::FilterType;
 use image::{Rgb, RgbImage};
-use ort::session::Session;
-use ort::value::Tensor;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;

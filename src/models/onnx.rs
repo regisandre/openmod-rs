@@ -7,9 +7,9 @@ use crate::workflow::CompiledConcept;
 use anyhow::{Result, anyhow, bail};
 use image::RgbImage;
 use ort::environment::Environment;
-use ort::session::Session;
+pub(crate) use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
-use ort::value::Tensor;
+pub(crate) use ort::value::Tensor;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -437,14 +437,5 @@ impl ZeroShot {
             )?,
             source: self.name.clone(),
         })
-    }
-
-    /// One score per category of the configuration, see [`concept_score`].
-    pub fn run(&self, img: &RgbImage, wanted: &dyn Fn(&str) -> bool) -> Result<Vec<Score>> {
-        self.score(&self.embed(img)?, wanted)
-    }
-
-    pub fn categories(&self) -> impl Iterator<Item = &str> {
-        self.concepts.iter().map(|c| c.category.as_str())
     }
 }

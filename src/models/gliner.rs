@@ -13,10 +13,8 @@
 
 use crate::config::GlinerTask;
 use crate::decision::Score;
-use crate::models::onnx::{Runtime, lock, open_session};
+use crate::models::onnx::{Runtime, Session, Tensor, lock, open_session};
 use anyhow::{Result, anyhow, bail};
-use ort::session::Session;
-use ort::value::Tensor;
 use regex::Regex;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};

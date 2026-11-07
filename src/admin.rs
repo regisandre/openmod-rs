@@ -8,7 +8,9 @@ use crate::download::{self, Downloads, Needed, Progress};
 use crate::edit::{self, Edit};
 use crate::engine::{Engine, Report, ToolStatus};
 use crate::keys::{self, State};
-use crate::server::{ApiError, Shared, TextBody, WorkflowQuery, run_check};
+use crate::server::{
+    ApiError, Shared, TextBody, WorkflowQuery, check_image_in, check_text_in, image_body,
+};
 use crate::tools::{self, Kind, Tool};
 use crate::workflow::Threshold;
 use axum::body::Bytes;
@@ -676,10 +678,7 @@ async fn try_text(
     Extract(app): Extract<Shared>,
     Json(body): Json<TextBody>,
 ) -> Result<Json<Report>, ApiError> {
-    let workflow = body.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_text(&body.text, &workflow)).await?,
-    ))
+    check_text_in(&app, body.text, body.workflow).await
 }
 
 async fn try_image(
@@ -687,13 +686,7 @@ async fn try_image(
     Query(q): Query<WorkflowQuery>,
     body: Bytes,
 ) -> Result<Json<Report>, ApiError> {
-    if body.is_empty() {
-        return Err(ApiError::bad_request("empty body: send the image bytes"));
-    }
-    let workflow = q.workflow.unwrap_or_else(|| "default".into());
-    Ok(Json(
-        run_check(&app, move |e| e.check_image(&body, &workflow)).await?,
-    ))
+    check_image_in(&app, image_body(body)?, q.workflow).await
 }
 
 pub fn router(app: Shared, body_limit: usize) -> Router {
